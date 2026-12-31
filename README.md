@@ -24,7 +24,9 @@ You need an AWS account, a [Tailscale](https://tailscale.com) network, a Radius 
   projects live there. Pi Roam won't start without it. Setup formats it only when
   `--format-blank-disk` is given, it has no filesystem, and neither Linux nor AWS ever saw a write.
 - **Agents** run as `pi`, which can't use sudo. A firewall keeps that user off your other Tailscale
-  devices and the EC2 metadata service (`server/pi-firewall.nft`).
+  devices and the EC2 metadata service (`server/pi-firewall.nft`). `PI_ROAM_AGENT_ALLOW` in
+  `mise.local.toml` opens one port on one device; every agent can then use whatever listens there.
+  Apply it with `mise run setup`.
 - **CPU credits** are `standard`: a long CPU-heavy job slows down instead of costing extra.
 
 ## Your settings

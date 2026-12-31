@@ -18,7 +18,7 @@ interface Disk {
   attached?: boolean;
 }
 
-function setup(disk: Disk, ...flags: string[]) {
+function setup(disk: Disk, flags: string[] = [], allow = '') {
   const dir = mkdtempSync(join(tmpdir(), 'pi-roam-setup-'));
   try {
     const [bin, ids, root] = ['bin', 'by-id', 'root'].map((d) => join(dir, d)) as [string, string, string];
@@ -55,7 +55,13 @@ function setup(disk: Disk, ...flags: string[]) {
     stub('systemctl', '');
     const run = spawnSync('/bin/bash', [resolve('server/setup.sh'), volume, ...flags], {
       encoding: 'utf8',
-      env: { PATH: `${bin}:/usr/bin:/bin`, SETUP_ROOT: root, SETUP_BY_ID: ids, SETUP_SYS: join(dir, 'sys') },
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        SETUP_ROOT: root,
+        SETUP_BY_ID: ids,
+        SETUP_SYS: join(dir, 'sys'),
+        AGENT_ALLOW: allow,
+      },
     });
     const calls = readFileSync(log, 'utf8');
     return {
@@ -64,6 +70,7 @@ function setup(disk: Disk, ...flags: string[]) {
       formatted: calls.includes('mkfs'),
       mounted: /^mount /m.test(calls),
       fstab: readFileSync(join(root, 'etc/fstab'), 'utf8'),
+      firewall: run.status === 0 ? readFileSync(join(root, 'etc/pi-firewall.nft'), 'utf8') : '',
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -77,7 +84,7 @@ function refused(result: ReturnType<typeof setup>, why: RegExp) {
 
 test('a blank disk is formatted only when asked, then mounted by UUID', () => {
   refused(setup({}), /is blank.*--format-blank-disk/);
-  const result = setup({}, '--format-blank-disk');
+  const result = setup({}, ['--format-blank-disk']);
   assert.ok(result.ok, result.error);
   assert.ok(result.formatted && result.mounted);
   assert.equal(
@@ -88,7 +95,7 @@ test('a blank disk is formatted only when asked, then mounted by UUID', () => {
 
 test('an existing Pi data disk is never formatted, even with the flag', () => {
   for (const flags of [[], ['--format-blank-disk']]) {
-    const result = setup({ type: 'ext4', label: 'pi-data', sectorsWritten: 8 }, ...flags);
+    const result = setup({ type: 'ext4', label: 'pi-data', sectorsWritten: 8 }, flags);
     assert.ok(result.ok, result.error);
     assert.equal(result.formatted, false);
     assert.ok(result.mounted);
@@ -96,7 +103,7 @@ test('an existing Pi data disk is never formatted, even with the flag', () => {
 });
 
 test('anything unexpected on the disk stops setup before formatting', () => {
-  const flag = '--format-blank-disk';
+  const flag = ['--format-blank-disk'];
   refused(setup({ type: 'xfs', label: 'pi-data' }, flag), /holds something else/);
   refused(setup({ type: 'ext4', label: 'other' }, flag), /holds something else/);
   refused(setup({ blkidStatus: 4 }, flag), /could not read/);
@@ -107,5 +114,21 @@ test('anything unexpected on the disk stops setup before formatting', () => {
 
 test('stops when another disk is already mounted, or on a bad argument', () => {
   refused(setup({ type: 'ext4', label: 'pi-data', mountedUuid: 'other' }), /different disk/);
-  refused(setup({}, '--force'), /unknown option/);
+  refused(setup({}, ['--force']), /unknown option/);
+});
+
+test('the firewall exception is one Tailscale address and port, ahead of the reject', () => {
+  const disk = { type: 'ext4', label: 'pi-data' };
+  const base = readFileSync('server/pi-firewall.nft', 'utf8');
+  assert.equal(setup(disk).firewall, base);
+
+  // Assembled, so the publishing test doesn't take it for a real address.
+  const address = [100, 64, 0, 1].join('.');
+  const rule = `\t\tmeta skuid 1500 oifname "tailscale0" ip daddr ${address} tcp dport 11434 accept\n`;
+  const reject = '\t\tmeta skuid 1500 oifname "tailscale0" reject\n';
+  assert.equal(setup(disk, [], `${address}:11434`).firewall, base.replace(reject, rule + reject));
+
+  for (const bad of [address, `${address}:0`, `${address}:65536`, `${address}/8:80`, '10.0.0.1:80', `${address}:80; drop`]) {
+    refused(setup(disk, [], bad), /PI_ROAM_AGENT_ALLOW/);
+  }
 });

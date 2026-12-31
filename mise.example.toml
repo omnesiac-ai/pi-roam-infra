@@ -6,6 +6,9 @@ PI_ROAM_SERVER_NAME = "pi-roam"    # host name, also in Tailscale
 # Optional: where budget alerts go. Without it, the address of your existing AWS budget alerts.
 # PI_ROAM_ALERT_EMAIL = "you@example.com"
 
+# Optional: let agents reach one TCP port on one of your Tailscale devices, such as a model server.
+# PI_ROAM_AGENT_ALLOW = "<Tailscale IPv4 address>:11434"
+
 # Optional: another region. Set all three together, and pass the region to iam/setup.sh.
 # The image is Canonical's Ubuntu 24.04 amd64 for that region: https://cloud-images.ubuntu.com/locator/ec2/
 # PI_ROAM_AWS_REGION = "us-west-2"

@@ -56,7 +56,7 @@ case ${1:-} in
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
     cp -R server/. "$stage/"
-    echo "HOST_NAME=$name" > "$stage/host.env"
+    { echo "HOST_NAME=$name"; printf 'AGENT_ALLOW=%q\n' "${PI_ROAM_AGENT_ALLOW:-}"; } > "$stage/host.env"
     git -C "$plugins" archive --format=tar "$PLUGINS_COMMIT" plugins > "$stage/plugins.tar"
     # Arguments are checked by setup.sh; %q keeps the remote shell from reading them.
     args=$(printf ' %q' "$volume" "$@")
