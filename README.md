@@ -1,0 +1,154 @@
+# Pi Roam infrastructure
+
+Run your own always-on [Pi Roam](https://github.com/earendil-works/pi) server on AWS, with a separate
+data disk, daily snapshots and budget alerts. About $40/month in Oregon. A personal project, not an
+official one: read it before you run it, because it creates resources that cost money.
+
+You need an AWS account, a [Tailscale](https://tailscale.com) network, a Radius account, and
+[mise](https://mise.jdx.dev) on macOS or Linux.
+
+## How it fits together
+
+| Part | What it does |
+| --- | --- |
+| `src/stack.ts` | AWS resources, managed with Alchemy |
+| `server/first-boot.sh` | Runs once on a new server: joins Tailscale, nothing else |
+| `server/setup.sh` | Everything else on the server; safe to repeat for updates |
+| `server/versions.env` | Pinned Node, Pi Roam and plugin versions |
+| `iam/` | Permissions for deploying and for taking snapshots |
+| `mise.example.toml` | Template for your private settings |
+
+- **Server:** `t3a.medium`, Ubuntu 24.04, no inbound ports, no AWS credentials. Administration is
+  Tailscale SSH; browsers and phones reach Pi Roam through Radius.
+- **Data disk:** separate, encrypted, 50 GiB, mounted at `/data`. The `pi` user's home, sessions and
+  projects live there. Pi Roam won't start without it. Setup formats it only when
+  `--format-blank-disk` is given, it has no filesystem, and neither Linux nor AWS ever saw a write.
+- **Agents** run as `pi`, which can't use sudo. A firewall keeps that user off your other Tailscale
+  devices and the EC2 metadata service (`server/pi-firewall.nft`).
+- **CPU credits** are `standard`: a long CPU-heavy job slows down instead of costing extra.
+
+## Your settings
+
+Account-specific values live in `mise.local.toml`, which Git ignores. Nothing else needs editing:
+
+```sh
+cp mise.example.toml mise.local.toml   # then fill in your AWS account number
+```
+
+The scripts refuse to touch any other AWS account. A test fails if an account number, resource ID,
+Tailscale address or email address ends up in a file Git would publish.
+
+## Commands
+
+```sh
+mise install && mise exec -- npm ci --ignore-scripts
+mise run check    # offline: types, shell lint, planner, disk-safety and publishing tests
+mise run plan     # read-only AWS preview from empty state; always shows six creates
+mise run deploy   # COSTS MONEY: shows the live plan and asks first
+mise run join     # the link that approves a new server into Tailscale
+mise run setup    # set up or update the server
+```
+
+`plan` uses your everyday, read-only AWS profile (`default`, or `AWS_PROFILE`). `deploy`, `join` and
+`setup` use a second profile in `~/.aws/config`, which assumes the deployment role with your MFA
+sign-in (`aws login`). Don't use root or permanent access keys:
+
+```ini
+[profile pi-roam-deploy]
+role_arn = arn:aws:iam::<your account number>:role/PiRoamDeploy
+source_profile = default
+region = us-west-2
+```
+
+## Changes from other people and agents
+
+Changes reach `main` only through a pull request the owner approves. Read a pull request on GitHub
+**before** checking it out: this repository's tasks run on the machine that holds the AWS sign-in, and
+`mise`, npm and the scripts all run code from the branch. Deploy from `main` only.
+
+## First deployment
+
+1. **Permissions (administrator, once):** upload `iam/` to AWS CloudShell and run
+   `bash iam/setup.sh <your IAM user> [region]`. Your everyday user also needs read access, such as
+   `ViewOnlyAccess` and `AWSBudgetsReadOnlyAccess`.
+2. **Encrypt new disks by default** in that region, under EC2 → Settings → Data protection. Deployment
+   stops without it.
+3. **Plugins:** clone [pi-roam-plugins](https://github.com/omnesiac/pi-roam-plugins) next to this
+   repository, or set `PI_ROAM_PLUGINS` to its path.
+4. `mise run deploy`. The first run also creates the state bucket and its encryption key.
+5. `mise run join`, open the link and approve the server.
+6. In the [Tailscale console](https://login.tailscale.com/admin/machines), open the new server and choose
+   **Disable key expiry**. Otherwise it drops off Tailscale when its key expires.
+7. `PI_ROAM_HOST=pi-roam mise run setup --format-blank-disk`. A new server always joins as `pi-roam`;
+   this renames it to your `PI_ROAM_SERVER_NAME`. Later runs need neither the variable nor the flag.
+   If the write history is still unknown, wait a few minutes for AWS to report it.
+8. `ssh -t root@<server name> pi-roam login --radius`, then approve the code. That prints the browser
+   address. If you will share the server, use a **separate Radius organization**: a Radius sign-in can
+   open your other Pis in the same organization.
+9. Before moving real work: reboot the server, check that sessions survive, and do a test restore (below).
+
+**Sharing it:** treat anyone who can message an agent on the server as able to read everything there,
+including its sign-ins. Keep personal files off it and give it its own GitHub account.
+
+## Updating
+
+Change `server/versions.env` (Pi Roam also needs `server/app/package-lock.json`), run the checks, then
+`mise run setup --restart`. A restart ends running agents and terminals. Without `--restart`, new
+versions are installed but not loaded. Previous versions stay in `/opt` for rollback, but an older
+Pi Roam may not read data a newer one has migrated: take a snapshot first.
+
+Manage the service with `systemctl restart pi-roam`, not `pi-roam restart`, from an SSH shell.
+Logs: `journalctl -u pi-roam` and `/data/home/.local/state/pi/pis/default/logs/server.log`.
+
+## Backups
+
+AWS snapshots the data disk daily (keeps 7) and weekly (keeps 4). They are taken while Pi Roam runs,
+like a copy after a power cut. Pi Roam's own backup feature isn't available yet in 1.12.0.
+Snapshots are in the same AWS account and region, so they don't protect against losing the account.
+
+**Test a restore:** create a new encrypted volume from a snapshot in the server's zone,
+attach it as `/dev/sdg` and mount it at `/mnt/restore`, never over `/data`. Start Pi Roam from the
+copy with `systemd-run -p User=pi -p PrivateNetwork=yes -p PrivateTmp=yes -p BindPaths=/mnt/restore:/data`.
+Without the private network the copy would act as the live Pi at Radius and could resume agents.
+Then unmount, detach and delete the copy. It has the live disk's UUID: don't reboot while it is attached.
+
+## If Tailscale doesn't work
+
+`mise run join` reads the server's console output, and rebooting prints a fresh link. Otherwise, as an
+administrator, temporarily allow SSH from your own address and use EC2 Instance Connect in the AWS
+console, then remove that rule. The server itself is disposable; the data disk is not.
+
+## Replacing the server
+
+Alchemy refuses to replace the server or the disk. It must be a deliberate, staged operation:
+
+1. Stop Pi Roam, unmount `/data`, take a snapshot and wait for it to complete.
+2. Detach the disk (never forced) and wait until it is available. Keep its protection on.
+3. Replace the server in the same zone, attach the original disk, run `mise run setup` without the
+   format flag, and check the data before resuming work. Restore the server's protection.
+
+Not rehearsed yet. `server/first-boot.sh`, the image, network or key settings all force a replacement.
+
+## Monthly cost
+
+Oregon public prices checked 2026-12-30, one server for 730 hours, before tax:
+
+| Item | USD |
+| --- | ---: |
+| t3a.medium | 27.45 |
+| Public IPv4 address | 3.65 |
+| 8 GiB root + 50 GiB data disk (gp3) | 4.64 |
+| Snapshots, example 50 GB-month | 2.50 |
+| Encryption key for Alchemy's state | 1.00 |
+| **Total** | **39.24** |
+
+Traffic, extra snapshots and AI usage are separate. The `pi-roam-monthly` budget emails at $40 and $50
+spent, and when AWS forecasts more than $50, for the whole account. It doesn't stop spending. Alerts go
+to `PI_ROAM_ALERT_EMAIL`, or to the address of the account's existing budget alerts.
+
+Prices differ by region. Alchemy is pinned to `2.0.0-beta.88`. npm warns that its AWS SDK wants an older Effect; recheck both
+when upgrading. State is in a private, versioned, encrypted S3 bucket that Alchemy creates.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,13 @@
+# Copy to mise.local.toml, which Git ignores, and fill in your own values.
+[env]
+PI_ROAM_AWS_ACCOUNT_ID = ""        # required: 12 digits; the scripts refuse any other account
+PI_ROAM_SERVER_NAME = "pi-roam"    # host name, also in Tailscale
+
+# Optional: where budget alerts go. Without it, the address of your existing AWS budget alerts.
+# PI_ROAM_ALERT_EMAIL = "you@example.com"
+
+# Optional: another region. Set all three together, and pass the region to iam/setup.sh.
+# The image is Canonical's Ubuntu 24.04 amd64 for that region: https://cloud-images.ubuntu.com/locator/ec2/
+# PI_ROAM_AWS_REGION = "us-west-2"
+# PI_ROAM_AWS_ZONE = "us-west-2a"
+# PI_ROAM_UBUNTU_AMI = "ami-05fbeb7d7a1df9950"

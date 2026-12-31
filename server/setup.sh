@@ -1,0 +1,193 @@
+#!/bin/bash
+# Set up or update the host. Run as root through `mise run setup`; safe to repeat.
+# Usage: setup.sh <vol-id> [--format-blank-disk] [--restart]
+set -euo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=server/versions.env
+. ./versions.env
+HOST_NAME=pi-roam
+# Written by scripts/host.sh.
+# shellcheck disable=SC1091
+[ ! -f host.env ] || . ./host.env
+die() { echo "setup: $*" >&2; exit 1; }
+say() { echo "==> $*"; }
+
+root=${SETUP_ROOT:-} # tests only: a scratch directory instead of /
+by_id=${SETUP_BY_ID:-/dev/disk/by-id}
+sys=${SETUP_SYS:-/sys/block}
+
+volume=${1:-}; shift || true
+[[ $volume =~ ^vol-[a-f0-9]{17}$ ]] || die "expected the data disk's volume ID"
+format=no restart=no
+for flag; do
+  case $flag in
+    --format-blank-disk) format=yes ;;
+    --restart) restart=yes ;;
+    *) die "unknown option: $flag" ;;
+  esac
+done
+
+find_disk() {
+  # By EBS serial number: Linux may order the disks differently at each boot.
+  disk=$(readlink -f "$by_id/nvme-Amazon_Elastic_Block_Store_${volume/-/}") || disk=
+  [ -n "$disk" ] && [ -e "$disk" ] || die "disk $volume is not attached"
+  [ "$(lsblk -dnro TYPE "$disk")" = disk ] || die "$disk is not a whole disk"
+  [ "$(lsblk -nro NAME "$disk" | wc -l)" -eq 1 ] || die "$disk has partitions; expected none"
+}
+
+prepare_disk() {
+  local type label written status=0
+  type=$(blkid -p -s TYPE -o value "$disk") || status=$?
+  # blkid: 2 means nothing recognised. Anything else is an error, never a blank disk.
+  [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || die "could not read $disk (blkid: $status)"
+  if [ -n "$type" ]; then
+    label=$(blkid -p -s LABEL -o value "$disk") || die "could not read the label of $disk"
+    [ "$type" = ext4 ] && [ "$label" = pi-data ] || die "$disk holds something else ($type, '$label'); left alone"
+    say "Data disk $volume already has its filesystem; keeping it"
+    return
+  fi
+  # Unwritten blocks of an encrypted EBS disk read as random bytes, so "all zeros" proves
+  # nothing. Linux must have written nothing since boot; host.sh checks AWS's history too.
+  written=$(awk '{ print $7 }' "$sys/$(basename "$disk")/stat")
+  [ "$written" = 0 ] || die "$disk has been written to; left alone"
+  [ "$format" = yes ] || die "$disk is blank. If this is a NEW disk, repeat with --format-blank-disk"
+  say "Formatting blank data disk $volume"
+  mkfs.ext4 -q -L pi-data "$disk"
+}
+
+mount_disk() {
+  local uuid mounted
+  uuid=$(blkid -p -s UUID -o value "$disk")
+  [ -n "$uuid" ] || die "no filesystem UUID on $disk"
+  mkdir -p "$root/data"
+  # nofail: without the disk the host still boots, so it can be repaired over SSH.
+  awk '$2 != "/data"' "$root/etc/fstab" > "$root/etc/fstab.new"
+  echo "UUID=$uuid /data ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2" >> "$root/etc/fstab.new"
+  chmod 0644 "$root/etc/fstab.new" && mv "$root/etc/fstab.new" "$root/etc/fstab"
+  systemctl daemon-reload
+  mountpoint -q "$root/data" || mount "$root/data"
+  mounted=$(findmnt -nro UUID "$root/data")
+  [ "$mounted" = "$uuid" ] || die "/data is a different disk ($mounted)"
+}
+
+install_packages() {
+  say "Installing Ubuntu packages"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -q
+  apt-get install -yq git curl jq ripgrep nftables build-essential python3 unzip xz-utils unattended-upgrades
+}
+
+set_hostname() {
+  echo 'preserve_hostname: true' > /etc/cloud/cloud.cfg.d/99-pi-hostname.cfg
+  sed -i '/^127\.0\.1\.1 /d' /etc/hosts
+  echo "127.0.1.1 $HOST_NAME" >> /etc/hosts
+  [ "$(hostnamectl --static)" = "$HOST_NAME" ] || hostnamectl set-hostname "$HOST_NAME"
+  # A new host joins Tailscale as pi-roam (first-boot.sh, which can't change without replacing it).
+  tailscale set --hostname="$HOST_NAME"
+}
+
+make_user() {
+  # A fixed UID, so files on the data disk keep their owner on a replacement host.
+  getent group pi > /dev/null || groupadd --gid 1500 pi
+  id pi > /dev/null 2>&1 || useradd --uid 1500 --gid 1500 --home-dir /data/home --no-create-home --shell /bin/bash pi
+  [ "$(id -u pi):$(id -g pi)" = 1500:1500 ] || die "user pi has an unexpected UID"
+  [ "$(id -nG pi)" = pi ] || die "user pi must be in no other group"
+  install -d -o pi -g pi -m 0700 /data/home
+}
+
+make_swap() {
+  [ -f /swapfile ] && return
+  say "Adding 1 GiB of swap"
+  fallocate -l 1G /swapfile.new && chmod 0600 /swapfile.new && mkswap -q /swapfile.new
+  mv /swapfile.new /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  swapon /swapfile
+}
+
+install_node() {
+  local dir=/opt/node-v$NODE_VERSION tmp
+  if [ ! -x "$dir/bin/node" ]; then
+    say "Installing Node $NODE_VERSION"
+    tmp=$(mktemp -d)
+    curl -fsSL --retry 3 "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" -o "$tmp/node.tar.xz"
+    echo "$NODE_SHA256  $tmp/node.tar.xz" | sha256sum -c --quiet || die "Node checksum mismatch"
+    mkdir "$tmp/node"
+    tar -xJf "$tmp/node.tar.xz" -C "$tmp/node" --strip-components=1 --no-same-owner
+    rm -rf "$dir" && mv "$tmp/node" "$dir" && chmod 0755 "$dir"
+    rm -rf "$tmp"
+  fi
+  ln -sfn "$dir" /opt/node
+}
+
+install_pi_roam() {
+  local dir=/opt/pi-roam-$PI_ROAM_VERSION
+  if [ ! -e "$dir/.complete" ]; then
+    say "Installing Pi Roam $PI_ROAM_VERSION"
+    rm -rf "$dir" && mkdir -m 0755 "$dir"
+    cp app/package.json app/package-lock.json "$dir/"
+    (cd "$dir" && PATH=/opt/node/bin:$PATH npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+    touch "$dir/.complete"
+  fi
+  ln -sfn "$dir" /opt/pi-roam
+  install -d /usr/local/lib
+  # pi-roam for the service; the command in bin switches to the pi user first.
+  printf '#!/bin/sh\nexec /opt/node/bin/node /opt/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js "$@"\n' > /usr/local/lib/pi-roam
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\n[ "$(id -un)" = pi ] && exec /usr/local/lib/pi-roam "$@"\ncd / && exec sudo -u pi -H /usr/local/lib/pi-roam "$@"\n' > /usr/local/bin/pi-roam
+  chmod 0755 /usr/local/lib/pi-roam /usr/local/bin/pi-roam
+}
+
+install_plugins() {
+  local dir=/opt/pi-roam-plugins-${PLUGINS_COMMIT:0:12} links=/data/home/.config/pi/plugins plugin name
+  if [ ! -d "$dir" ]; then
+    say "Installing plugins at ${PLUGINS_COMMIT:0:12}"
+    rm -rf "$dir.new" && mkdir -m 0755 "$dir.new"
+    tar -xf plugins.tar -C "$dir.new" --no-same-owner
+    mv "$dir.new" "$dir"
+  fi
+  sudo -u pi mkdir -p -m 0700 "$links"
+  for plugin in "$dir"/plugins/*/; do
+    name=$(basename "$plugin")
+    [ ! -e "$links/$name" ] || [ -L "$links/$name" ] || die "$links/$name is not a link; left alone"
+    sudo -u pi ln -sfn "${plugin%/}" "$links/$name"
+  done
+}
+
+install_firewall() {
+  install -m 0644 pi-firewall.nft /etc/pi-firewall.nft
+  install -m 0644 pi-firewall.service /etc/systemd/system/pi-firewall.service
+  systemctl daemon-reload
+  # Reload the rules directly: restarting the unit would restart Pi Roam, which requires it.
+  systemctl enable -q --now pi-firewall
+  nft -f /etc/pi-firewall.nft
+}
+
+start_service() {
+  install -m 0644 pi-roam.service /etc/systemd/system/pi-roam.service
+  systemctl daemon-reload
+  systemctl enable -q pi-roam
+  if ! systemctl is-active -q pi-roam; then
+    say "Starting Pi Roam"
+    systemctl start pi-roam
+  elif [ "$restart" = yes ]; then
+    say "Restarting Pi Roam (this ends its running agents and terminals)"
+    systemctl restart pi-roam
+  else
+    say "Pi Roam is running; left alone. Use --restart to load a new version"
+  fi
+  pi-roam status
+}
+
+find_disk
+prepare_disk
+mount_disk
+[ -z "$root" ] || exit 0
+set_hostname
+install_packages
+make_user
+make_swap
+install_node
+install_pi_roam
+install_plugins
+install_firewall
+start_service

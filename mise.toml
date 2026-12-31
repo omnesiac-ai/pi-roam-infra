@@ -1,0 +1,29 @@
+[tools]
+aws = "2.44.9"
+node = "24.21.0"
+shellcheck = "0.12.0"
+
+[env]
+ALCHEMY_TELEMETRY_DISABLED = "1"
+
+[tasks.check]
+description = "Typecheck, lint the shell scripts and run the offline tests"
+run = ["shellcheck -x scripts/*.sh server/*.sh iam/*.sh", "npm run check"]
+
+[tasks.plan]
+description = "Read-only preview from empty state (never applies)"
+run = "npm run plan"
+
+[tasks.deploy]
+description = "COSTS MONEY: show the live plan, ask, then create or update AWS resources"
+raw = true
+run = "npm run deploy"
+
+[tasks.join]
+description = "Show the link that approves a new server into Tailscale"
+run = "scripts/host.sh join"
+
+[tasks.setup]
+description = "Set up or update the server over Tailscale SSH"
+raw = true
+run = "scripts/host.sh setup"

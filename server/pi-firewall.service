@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep Pi Roam agents off Tailscale devices and EC2 metadata
+Before=pi-roam.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/pi-firewall.nft
+
+[Install]
+WantedBy=multi-user.target

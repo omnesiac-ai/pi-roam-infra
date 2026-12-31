@@ -1,0 +1,8 @@
+node_modules/
+.alchemy/
+.env*
+*.pem
+*.key
+*.log
+*.local.*
+.DS_Store

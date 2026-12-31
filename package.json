@@ -1,0 +1,20 @@
+{
+  "name": "pi-roam-infra",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit && node --test --test-timeout=60000 tests/*.test.ts",
+    "plan": "node scripts/plan.ts",
+    "deploy": "node scripts/deploy.ts"
+  },
+  "dependencies": {
+    "@alchemy.run/aws": "2.0.0-beta.88",
+    "@effect/platform-node": "4.2.3",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
+}

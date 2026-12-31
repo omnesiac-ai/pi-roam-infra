@@ -1,0 +1,12 @@
+#!/usr/sbin/nft -f
+# Agents run as pi (UID 1500). Keep them off the owner's Tailscale devices and the EC2
+# metadata service. SSH into this server and Radius are unaffected.
+table inet pi_agents
+delete table inet pi_agents
+table inet pi_agents {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta skuid 1500 oifname "tailscale0" reject
+		meta skuid 1500 ip daddr 169.254.169.254 reject
+	}
+}

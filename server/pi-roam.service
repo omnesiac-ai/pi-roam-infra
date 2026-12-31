@@ -1,0 +1,30 @@
+[Unit]
+Description=Pi Roam
+Wants=network-online.target
+After=network-online.target pi-firewall.service
+Requires=pi-firewall.service
+# Never start on the root disk: without the data disk Pi would look brand new.
+RequiresMountsFor=/data
+AssertPathIsMountPoint=/data
+
+[Service]
+# `start` leaves Pi Roam's own supervisor running, which page restarts and restores need.
+Type=forking
+User=pi
+Group=pi
+WorkingDirectory=/data/home
+Environment=PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/lib/pi-roam start
+ExecStop=/usr/local/lib/pi-roam stop --wait 60
+# The start prints a one-time owner link; keep it out of the journal.
+StandardOutput=null
+TimeoutStartSec=300
+TimeoutStopSec=90
+Restart=always
+RestartSec=5
+# One agent command running out of memory must not take the whole Pi down.
+OOMPolicy=continue
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
