@@ -14,7 +14,7 @@ You need an AWS account, a [Tailscale](https://tailscale.com) network, a Radius 
 | `src/stack.ts` | AWS resources, managed with Alchemy |
 | `server/first-boot.sh` | Runs once on a new server: joins Tailscale, nothing else |
 | `server/setup.sh` | Everything else on the server; safe to repeat for updates |
-| `server/versions.env` | Pinned Node, Pi Roam and plugin versions |
+| `server/versions.env` | Pinned Node, GitHub CLI, Pi Roam and plugin versions |
 | `iam/` | Permissions for deploying and for taking snapshots |
 | `mise.example.toml` | Template for your private settings |
 
@@ -88,7 +88,9 @@ Changes reach `main` only through a pull request the owner approves. Read a pull
 9. Before moving real work: reboot the server, check that sessions survive, and do a test restore (below).
 
 **Sharing it:** treat anyone who can message an agent on the server as able to read everything there,
-including its sign-ins. Keep personal files off it and give it its own GitHub account.
+including its sign-ins. Keep personal files off it and give it its own GitHub account, with two-factor
+sign-in: `ssh -t root@<server name> sudo -u pi -H gh auth login` signs it in. Give that account read access
+only, so its changes come as pull requests from a fork.
 
 ## Updating
 

@@ -119,6 +119,21 @@ install_node() {
   ln -sfn "$dir" /opt/node
 }
 
+install_gh() {
+  local dir=/opt/gh-$GH_VERSION tmp
+  if [ ! -x "$dir/bin/gh" ]; then
+    say "Installing GitHub CLI $GH_VERSION"
+    tmp=$(mktemp -d)
+    curl -fsSL --retry 3 "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz" -o "$tmp/gh.tar.gz"
+    echo "$GH_SHA256  $tmp/gh.tar.gz" | sha256sum -c --quiet || die "GitHub CLI checksum mismatch"
+    mkdir "$tmp/gh"
+    tar -xzf "$tmp/gh.tar.gz" -C "$tmp/gh" --strip-components=1 --no-same-owner
+    rm -rf "$dir" && mv "$tmp/gh" "$dir" && chmod 0755 "$dir"
+    rm -rf "$tmp"
+  fi
+  ln -sfn "$dir/bin/gh" /usr/local/bin/gh
+}
+
 install_pi_roam() {
   local dir=/opt/pi-roam-$PI_ROAM_VERSION
   if [ ! -e "$dir/.complete" ]; then
@@ -187,6 +202,7 @@ install_packages
 make_user
 make_swap
 install_node
+install_gh
 install_pi_roam
 install_plugins
 install_firewall
