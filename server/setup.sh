@@ -27,6 +27,20 @@ for flag; do
   esac
 done
 
+# Optional exception to the firewall: one TCP port on one Tailscale device, such as a model server.
+allow=${AGENT_ALLOW:-}
+if [ -n "$allow" ]; then
+  [[ $allow =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){2}:([1-9][0-9]{0,4})$ ]] &&
+    [ "${allow##*:}" -le 65535 ] || die "PI_ROAM_AGENT_ALLOW: expected <Tailscale IPv4 address>:<port>"
+fi
+
+# pi-firewall.nft, with the exception (if any) ahead of the Tailscale reject.
+firewall_rules() {
+  local rule=
+  [ -z "$allow" ] || rule="meta skuid 1500 oifname \"tailscale0\" ip daddr ${allow%:*} tcp dport ${allow##*:} accept"
+  awk -v rule="$rule" 'rule != "" && /oifname "tailscale0" reject/ { print "\t\t" rule } { print }' pi-firewall.nft
+}
+
 find_disk() {
   # By EBS serial number: Linux may order the disks differently at each boot.
   disk=$(readlink -f "$by_id/nvme-Amazon_Elastic_Block_Store_${volume/-/}") || disk=
@@ -169,7 +183,9 @@ install_plugins() {
 }
 
 install_firewall() {
-  install -m 0644 pi-firewall.nft /etc/pi-firewall.nft
+  firewall_rules > /etc/pi-firewall.nft.new
+  nft -c -f /etc/pi-firewall.nft.new
+  chmod 0644 /etc/pi-firewall.nft.new && mv /etc/pi-firewall.nft.new /etc/pi-firewall.nft
   install -m 0644 pi-firewall.service /etc/systemd/system/pi-firewall.service
   systemctl daemon-reload
   # Reload the rules directly: restarting the unit would restart Pi Roam, which requires it.
@@ -196,7 +212,7 @@ start_service() {
 find_disk
 prepare_disk
 mount_disk
-[ -z "$root" ] || exit 0
+[ -z "$root" ] || { firewall_rules > "$root/etc/pi-firewall.nft"; exit 0; }
 set_hostname
 install_packages
 make_user
